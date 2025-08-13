@@ -1,72 +1,176 @@
 <!DOCTYPE html>
 <html lang="ko">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>정용진 맛집 지도 서비스</title>
-    <style>
-      #map {
-        width: 100%;
-        height: 100vh;
-        margin: 0;
-        padding: 0;
-      }
-    </style>
-  </head>
-  <body>
-    <div id="map"></div>
-    <script>
-      const jyjData = (function() {
-        return [
-          {name: "수빈식당", address: "서울특별시 광진구 자양로5길 22", menu: ["한식"], region: "서울"},
-          {name: "최대패", address: "서울특별시 광진구 자양로13길 16 1층", menu: ["육류", "고기요리"], region: "서울"}
-          // ... 실제 전체 데이터는 여기에 삽입 ...
-        ];
-      })();
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>정용진 맛집 지도 서비스 (동적 로더, 전체 데이터)</title>
+  <style>
+    html, body {height:100%; margin:0; padding:0; font-family:system-ui, -apple-system, 'Noto Sans KR', sans-serif;}
+    #map {width:100%; height:100%;}
+    .panel {
+      position: fixed; top: 10px; left: 10px; z-index: 1000;
+      background: rgba(255,255,255,0.95); border-radius: 12px; padding: 10px 12px;
+      box-shadow: 0 4px 20px rgba(0,0,0,0.12); max-width: 90vw;
+    }
+    .row {display:flex; gap:8px; align-items:center; flex-wrap:wrap;}
+    .small {font-size:12px; opacity:.8}
+    button {cursor:pointer; border:1px solid #ddd; border-radius:10px; padding:6px 10px; background:#fff;}
+    select, input[type="number"] {padding:6px 8px; border-radius:10px; border:1px solid #ddd;}
+    .badge {display:inline-block; padding:2px 8px; border-radius:999px; background:#f3f4f6; font-size:12px; margin-left:4px;}
+    .hidden {display:none;}
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <div class="row">
+      <div><strong>정용진 맛집 지도</strong></div>
+      <div class="small">총 <span id="total">0</span>개 · 완료 <span id="done">0</span>개<span id="limitNote" class="badge hidden">속도제어</span></div>
+    </div>
+    <div class="row" style="margin-top:6px;">
+      <label>지역</label>
+      <select id="region"></select>
+      <label>지오코딩 간격(ms)</label>
+      <input id="delay" type="number" value="250" min="50" step="50" style="width:90px;">
+      <button id="rerun">다시 실행</button>
+      <span class="small">URL: <code>?k=YOUR_KEY</code>로 API 키 전달</span>
+    </div>
+    <div id="status" class="small" style="margin-top:6px;"></div>
+  </div>
+  <div id="map"></div>
 
-      function initMap() {
-        const urlParams = new URLSearchParams(window.location.search);
-        const apiKey = urlParams.get('k');
-        if (!apiKey) {
-          alert('Google Maps API 키가 필요합니다. URL에 ?k=YOUR_KEY 형식으로 전달하세요.');
-          return;
-        }
-        const script = document.createElement('script');
-        script.src = `https://maps.googleapis.com/maps/api/js?key=${apiKey}&callback=loadMap`;
-        script.async = true;
-        document.head.appendChild(script);
+  <script>
+    // ---- Load Google Maps API with key from URL (?k=...)
+    (function loadMaps() {
+      const params = new URLSearchParams(location.search);
+      const key = params.get('k');
+      if (!key) {
+        alert('Google Maps API 키가 필요합니다. URL에 ?k=YOUR_KEY 를 붙여 접속하세요.');
+        return;
       }
+      const s = document.createElement('script');
+      s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&callback=onMapsReady`;
+      s.async = true; s.defer = true;
+      document.head.appendChild(s);
+    })();
 
-      function loadMap() {
-        const map = new google.maps.Map(document.getElementById("map"), {
-          center: { lat: 36.35, lng: 127.9 },
-          zoom: 7
+    let map, geocoder, allItems = [], itemsByRegion = {}, activeMarkers = [];
+    let delayMs = 250;
+
+    async function fetchListJson() {
+      // 1) same origin first (recommend copying list.json into 같은 저장소 루트)
+      try {
+        const r = await fetch('./list.json', {cache: 'no-store'});
+        if (r.ok) return r.json();
+      } catch (e) {}
+      // 2) fallback to official raw GitHub JSON (공개 원본)
+      const raw = 'https://raw.githubusercontent.com/ChoiYongWon/jyj-map/main/data/list.json';
+      const r2 = await fetch(raw, {cache: 'no-store'});
+      if (!r2.ok) throw new Error('list.json 가져오기 실패');
+      return r2.json();
+    }
+
+    function flattenData(json) {
+      const out = [];
+      for (const [region, arr] of Object.entries(json.data || {})) {
+        itemsByRegion[region] = arr.map(x => ({...x, region}));
+        for (const x of arr) out.push({...x, region});
+      }
+      return out;
+    }
+
+    function populateRegionSelect() {
+      const sel = document.getElementById('region');
+      sel.innerHTML = '';
+      const optAll = document.createElement('option');
+      optAll.value = '__ALL__'; optAll.textContent = `전체 (${allItems.length})`;
+      sel.appendChild(optAll);
+      Object.keys(itemsByRegion).forEach(r => {
+        const opt = document.createElement('option');
+        opt.value = r; opt.textContent = `${r} (${itemsByRegion[r].length})`;
+        sel.appendChild(opt);
+      });
+      sel.value = '__ALL__';
+    }
+
+    function setStatus(msg) {
+      document.getElementById('status').textContent = msg || '';
+    }
+
+    function clearMarkers() {
+      for (const m of activeMarkers) m.setMap(null);
+      activeMarkers.length = 0;
+    }
+
+    async function runGeocoding() {
+      clearMarkers();
+      const region = document.getElementById('region').value;
+      const list = region === '__ALL__' ? allItems : itemsByRegion[region] || [];
+      const total = list.length;
+      const doneEl = document.getElementById('done'); doneEl.textContent = '0';
+      document.getElementById('total').textContent = String(total);
+      delayMs = Math.max(50, parseInt(document.getElementById('delay').value || '250', 10));
+
+      let i = 0, overLimitBackoff = 0;
+      const limitNote = document.getElementById('limitNote');
+
+      const step = () => {
+        if (i >= total) { setStatus('완료'); return; }
+        const item = list[i];
+
+        geocoder.geocode({ address: item.address }, (results, status) => {
+          if (status === 'OK' && results && results[0]) {
+            const loc = results[0].geometry.location;
+            const marker = new google.maps.Marker({
+              map, position: loc, title: item.name
+            });
+            const info = new google.maps.InfoWindow({
+              content: `<div><strong>${item.name}</strong><br>${item.address}<br>${(item.menu||[]).join(', ')}</div>`
+            });
+            marker.addListener('click', () => info.open(map, marker));
+            activeMarkers.push(marker);
+            i++; doneEl.textContent = String(i);
+            limitNote.classList.add('hidden');
+            setTimeout(step, delayMs);
+          } else if (status === 'OVER_QUERY_LIMIT') {
+            // Exponential-ish backoff
+            overLimitBackoff = Math.min(8000, (overLimitBackoff || 1000) * 1.4);
+            limitNote.classList.remove('hidden');
+            setStatus(`할당량 제한에 도달 — ${Math.round(overLimitBackoff/1000)}초 대기 후 재시도 (진행: ${i}/${total})`);
+            setTimeout(step, overLimitBackoff);
+          } else {
+            // 다른 오류는 건너뛰고 진행
+            i++; doneEl.textContent = String(i);
+            setTimeout(step, delayMs);
+          }
         });
-        const geocoder = new google.maps.Geocoder();
-        let index = 0;
-        function geocodeNext() {
-          if (index >= jyjData.length) return;
-          const restaurant = jyjData[index];
-          geocoder.geocode({ address: restaurant.address }, (results, status) => {
-            if (status === 'OK') {
-              const marker = new google.maps.Marker({
-                map: map,
-                position: results[0].geometry.location,
-                title: restaurant.name
-              });
-              const infowindow = new google.maps.InfoWindow({
-                content: `<div><strong>${restaurant.name}</strong><br>${restaurant.address}<br>${restaurant.menu.join(", ")}</div>`
-              });
-              marker.addListener('click', () => infowindow.open(map, marker));
-            }
-            index++;
-            setTimeout(geocodeNext, 200);
-          });
-        }
-        geocodeNext();
+      };
+      step();
+    }
+
+    async function onMapsReady() {
+      map = new google.maps.Map(document.getElementById('map'), {
+        center: {lat: 36.35, lng: 127.9}, zoom: 7
+      });
+      geocoder = new google.maps.Geocoder();
+      setStatus('데이터 불러오는 중...');
+
+      try {
+        const json = await fetchListJson();
+        allItems = flattenData(json);
+        document.getElementById('total').textContent = String(allItems.length);
+        populateRegionSelect();
+        setStatus('지오코딩 시작...');
+        runGeocoding();
+      } catch (e) {
+        setStatus('데이터 로드 실패: ' + e.message);
+        alert('list.json을 같은 저장소에 업로드하시거나, 네트워크 차단 여부를 확인하세요.');
       }
 
-      initMap();
-    </script>
-  </body>
+      document.getElementById('rerun').addEventListener('click', () => {
+        setStatus('지오코딩 다시 실행 중...');
+        runGeocoding();
+      });
+    }
+  </script>
+</body>
 </html>
