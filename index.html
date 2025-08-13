@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>정용진 맛집 지도 서비스</title>
+    <style>
+      #map {
+        width: 100%;
+        height: 100vh;
+        margin: 0;
+        padding: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="map"></div>
+    <script>
+      const jyjData = (function() {
+        return [
+          {name: "수빈식당", address: "서울특별시 광진구 자양로5길 22", menu: ["한식"], region: "서울"},
+          {name: "최대패", address: "서울특별시 광진구 자양로13길 16 1층", menu: ["육류", "고기요리"], region: "서울"}
+          // ... 실제 전체 데이터는 여기에 삽입 ...
+        ];
+      })();
+
+      function initMap() {
+        const urlParams = new URLSearchParams(window.location.search);
+        const apiKey = urlParams.get('k');
+        if (!apiKey) {
+          alert('Google Maps API 키가 필요합니다. URL에 ?k=YOUR_KEY 형식으로 전달하세요.');
+          return;
+        }
+        const script = document.createElement('script');
+        script.src = `https://maps.googleapis.com/maps/api/js?key=${apiKey}&callback=loadMap`;
+        script.async = true;
+        document.head.appendChild(script);
+      }
+
+      function loadMap() {
+        const map = new google.maps.Map(document.getElementById("map"), {
+          center: { lat: 36.35, lng: 127.9 },
+          zoom: 7
+        });
+        const geocoder = new google.maps.Geocoder();
+        let index = 0;
+        function geocodeNext() {
+          if (index >= jyjData.length) return;
+          const restaurant = jyjData[index];
+          geocoder.geocode({ address: restaurant.address }, (results, status) => {
+            if (status === 'OK') {
+              const marker = new google.maps.Marker({
+                map: map,
+                position: results[0].geometry.location,
+                title: restaurant.name
+              });
+              const infowindow = new google.maps.InfoWindow({
+                content: `<div><strong>${restaurant.name}</strong><br>${restaurant.address}<br>${restaurant.menu.join(", ")}</div>`
+              });
+              marker.addListener('click', () => infowindow.open(map, marker));
+            }
+            index++;
+            setTimeout(geocodeNext, 200);
+          });
+        }
+        geocodeNext();
+      }
+
+      initMap();
+    </script>
+  </body>
+</html>
